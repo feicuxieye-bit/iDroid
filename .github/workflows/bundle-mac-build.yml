@@ -1,0 +1,130 @@
+name: Build macOS GPU Bundle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'gpu/**'
+      - 'scripts/build-gpu.sh'
+      - 'scripts/gpu-sources.sh'
+      - '.github/workflows/bundle-mac-build.yml'
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RVG_COMMITTED_METALLIBS: 1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Toolchains
+        run: |
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu
+            work/src/metal2vulkan
+          key: gpu2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
+          restore-keys: gpu2-
+
+      - name: GPU sources
+        run: |
+          IDX=work/src/reims-vgpu/.git/index
+          WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
+          if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
+          if scripts/gpu-sources.sh; then
+            if [ -f "$RUNNER_TEMP/index-time" ] && [ "$(git -C work/src/reims-vgpu rev-parse HEAD)" = "$WAS" ]; then
+              touch -r "$RUNNER_TEMP/index-time" $IDX
+            fi
+          else
+            for d in work/src/reims-vgpu work/src/metal2vulkan; do
+              git -C $d status --short | head -20
+              git -C $d log --oneline -30 | cat || true
+            done
+            find work/src/reims-vgpu work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+            scripts/gpu-sources.sh
+          fi
+          cd work/src/reims-vgpu
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+
+      - name: Build macOS GPU Bundle
+        run: |
+          JOBS=$(sysctl -n hw.ncpu)
+          RVG=$(pwd)/work/src/reims-vgpu
+          GPU_OUT=$(pwd)/build/gpu
+          SRC=$RVG/guest/bundle
+          M=$GPU_OUT/bundle-mac
+          
+          # Prepare output directory
+          rm -rf "$M"
+          mkdir -p "$M"
+          
+          # Build the macOS bundle via reims-vgpu's Makefile
+          # This creates BUILD/package.tar.gz which we extract
+          make -C "$SRC" -j"$JOBS" BUILD="$M/build" PACKAGE_ARCHS="arm64e arm64" package
+          
+          # Verify the tarball was created
+          if [ ! -f "$M/build/package.tar.gz" ]; then
+            echo "ERROR: package.tar.gz not found in $M/build"
+            ls -la "$M/build"
+            exit 1
+          fi
+          
+          # Extract to final location
+          mkdir -p "$M"
+          cd "$M" && tar -xzf build/package.tar.gz
+          rm -rf "$M/build"
+          
+          # Verify bundle exists and check platform
+          if [ ! -f "$M/reims-graphics.bundle/Contents/MacOS/reims-graphics" ]; then
+            echo "ERROR: macOS bundle binary not found"
+            ls -laR "$M/reims-graphics.bundle" || true
+            exit 1
+          fi
+          
+          # List bundle contents for verification
+          echo "=== Bundle structure ==="
+          ls -laR "$M/reims-graphics.bundle" | head -50
+          
+          # Verify platform (should be MacOSX, not iPhoneOS)
+          echo "=== Verifying macOS platform ==="
+          if grep -q 'iPhoneOS' "$M/reims-graphics.bundle/Info.plist"; then
+            echo "ERROR: Bundle claims iPhoneOS platform instead of macOS"
+            cat "$M/reims-graphics.bundle/Info.plist"
+            exit 1
+          fi
+          
+          if grep -q 'MacOSX' "$M/reims-graphics.bundle/Info.plist"; then
+            echo "✓ Bundle correctly identified as MacOSX platform"
+          else
+            echo "WARNING: Could not verify MacOSX platform"
+            cat "$M/reims-graphics.bundle/Info.plist" | grep -A2 CFBundleSupportedPlatforms || true
+          fi
+          
+          echo "✓ Build completed: $M/reims-graphics.bundle"
+
+      - name: Upload macOS Bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: reims-graphics-bundle-mac
+          path: build/gpu/bundle-mac/reims-graphics.bundle/
+          if-no-files-found: error
