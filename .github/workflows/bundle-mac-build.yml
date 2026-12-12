@@ -79,19 +79,19 @@ jobs:
           mkdir -p "$M"
           
           # Build the macOS bundle via reims-vgpu's Makefile
-          # This creates BUILD/package.tar.gz which we extract
+          # This creates BUILD/reims-graphics.bundle.tgz which we extract
           make -C "$SRC" -j"$JOBS" BUILD="$M/build" PACKAGE_ARCHS="arm64e arm64" package
           
-          # Verify the tarball was created
-          if [ ! -f "$M/build/package.tar.gz" ]; then
-            echo "ERROR: package.tar.gz not found in $M/build"
+          # Verify the tarball was created (name is reims-graphics.bundle.tgz)
+          if [ ! -f "$M/build/reims-graphics.bundle.tgz" ]; then
+            echo "ERROR: reims-graphics.bundle.tgz not found in $M/build"
             ls -la "$M/build"
             exit 1
           fi
           
           # Extract to final location
           mkdir -p "$M"
-          cd "$M" && tar -xzf build/package.tar.gz
+          cd "$M" && tar -xzf build/reims-graphics.bundle.tgz
           rm -rf "$M/build"
           
           # Verify bundle exists and check platform
